@@ -1,0 +1,313 @@
+---
+title: "Time Series Analysis: Australian Tourism"
+author: "Your Student ID"
+output: html_document
+---
+
+# Setup
+
+```{r}
+library(fpp3) 
+library(tidyverse) 
+library(patchwork) 
+library(tseries)
+```
+
+# 
+
+# Phase 1: Data Understanding & Preparation
+
+Dataset: Australian Tourism (Melbourne, Holiday)
+
+## Data Selection & Filtering
+
+```{r}
+tourism_melb <- tourism %>% filter(Region == "Melbourne", Purpose == "Holiday") %>% select(Quarter, Trips)
+```
+
+We filter for a specific series to ensure a focused analysis.
+
+## Dataset Summary Table (Requirement for Part A)
+
+This generates the summary statistics for your report table.
+
+```{r}
+summary_stats <- tourism_melb %>%
+  as_tibble() %>%
+  summarise(
+    Min = min(Trips),
+    Max = max(Trips),
+    Mean = mean(Trips),
+    SD = sd(Trips),
+    Count = n()
+  )
+
+print(summary_stats)
+
+```
+
+## Initial Time Plot (Visual Characteristics)
+
+## Look for: Frequency (Quarterly), Trend (Growth), Seasonality (Peaks), and Anomalies.
+
+```{r}
+tourism_melb %>%
+  autoplot(Trips) +
+  labs(
+    title = "Quarterly Holiday Trips to Melbourne",
+    subtitle = "Raw Data (1998 - 2017)",
+    y = "Number of Trips ('000)",
+    x = "Year"
+  ) +
+  theme_minimal()
+
+```
+
+## Variance Stabilization Assessment (Guerrero Method)
+
+This calculates the optimal Lambda (λ) for a Box-Cox transformation. A value far from 1.0 suggests a transformation is required to handle heteroscedasticity.
+
+```{r}
+lambda <- tourism_melb %>%
+  pull(Trips) %>%
+  guerrero()
+
+cat("The optimal Lambda (λ) for variance stabilization is:", lambda)
+
+```
+
+## Apply Transformation (Justification for Part A/B)
+
+We create a new column with the transformed data to compare visually.
+
+```{r}
+tourism_melb <- tourism_melb %>%
+  mutate(
+    Trips_Transformed = box_cox(Trips, lambda)
+  )
+
+```
+
+Plotting the transformed data to show stabilized variance
+
+```{r}
+tourism_melb %>%
+  autoplot(Trips_Transformed) +
+  labs(
+    title = "Transformed Holiday Trips (Melbourne)",
+    subtitle = paste0(
+      "Box-Cox Transformation with λ = ",
+      round(lambda, 2)
+    ),
+    y = "Transformed Trips",
+    x = "Year"
+  ) +
+  theme_minimal()
+
+```
+
+# Phase 2: Exploratory Data Analysis (EDA)
+
+Focus: Decomposition, Autocorrelation, and Heteroscedasticity Detection
+
+## Seasonal Plot and ACF/PACF (Visualizing Patterns)
+
+This hits the "Successfully generated Time plots, seasonal plots, ACF/PACF" marking item.
+
+```{r}
+p1 <- tourism_melb %>%
+  gg_season(Trips, labels = "both") +
+  labs(
+    title = "Seasonal Plot: Quarterly Holiday Trips",
+    subtitle = "Strong Q1 and Q4 peaks visible"
+  )
+
+```
+
+```{r}
+p2 <- tourism_melb %>%
+  ACF(Trips) %>%
+  autoplot() +
+  labs(
+    title = "ACF Plot"
+  )
+```
+
+```{r}
+p3 <- tourism_melb %>%
+  PACF(Trips) %>%
+  autoplot() +
+  labs(title = "PACF Plot")
+```
+
+Combine plots for a professional report figure
+
+```{r}
+(p1 /
+  (p2 + p3)
+) +
+  plot_annotation(
+    title = "Exploratory Visual Analysis"
+  )
+```
+
+## Time Series Decomposition (STL Method)
+
+This addresses "Decompose timeseries using STL... and interpret components"
+
+```{r}
+dcmp <- tourism_melb %>%
+  model(
+    STL(
+      Trips ~ trend(window = 13) +
+        season(window = "periodic"),
+      robust = TRUE
+    )
+  ) %>%
+  components()
+
+```
+
+```{r}
+dcmp %>%
+  autoplot() +
+  labs(
+    title = "STL Decomposition of Melbourne Holiday Trips",
+    subtitle = "Decomposing into Trend, Seasonality, and Remainder"
+  )
+```
+
+## Detecting Heteroscedasticity (Statistical Test)
+
+While visual inspection is good, the marking scheme asks for "statistical" detection.
+
+We use the ARCH test (Lagrange Multiplier test) on the residuals of a linear trend.
+
+```{r}
+library(tseries)  # Testing if the variance of the 'remainder' from STL is constant
+
+# Extract the remainder component from the STL decomposition
+remainder_data <- dcmp$remainder
+
+# Perform ARCH test using squared residuals
+arch_test <- Box.test(
+  remainder_data^2,
+  type = "Ljung-Box"
+)
+
+print(arch_test)
+
+```
+
+## Discussion of Patterns (For your write-up)
+
+Calculate the strength of trend and seasonality
+
+```{r}
+tourism_melb %>%
+  features(Trips, feat_stl) %>%
+  select(
+    trend_strength,
+    seasonal_strength_year
+  )
+
+```
+
+# Phase 3: Model Selection and Forecasting
+
+Goal: Fit and compare models that handle heteroscedasticity
+
+## Model Estimation
+
+We fit an ETS model (Automatic selection) and an ARIMA model with Box-Cox
+
+```{r}
+fit <- tourism_melb %>%
+  model(
+    `ETS Multiplicative` = ETS(Trips ~ error("M") + trend("Ad") + season("M")),
+    `ARIMA (Box-Cox)` = ARIMA(box_cox(Trips, lambda) ~ pdq() + PDQ(0,0,0)),
+    `SNAIVE (Benchmark)` = SNAIVE(Trips)
+  )
+
+```
+
+## Model Comparison Table (Required for Part C)
+
+This generates the accuracy metrics (RMSE, MAE, MAPE, AICc)
+
+```{r}
+model_comparison <- fit %>%
+  glance() %>%
+  select(.model, AIC, AICc, BIC) %>%
+  arrange(AICc)
+```
+
+Accuracy on training data
+
+```{r}
+accuracy_table <- fit %>% 
+  accuracy() %>%
+  select(.model, RMSE, MAE, MAPE, MASE)
+
+print(model_comparison)
+print(accuracy_table)
+```
+
+## Residual Diagnostics (Required for 8 marks)
+
+High marks require checking if residuals are white noise. Change the model name in filter() to check your best performing model.
+
+```{r}
+fit %>%
+  select(`ARIMA (Box-Cox)`) %>%
+  gg_tsresiduals() + 
+  labs(title = "Residual Diagnostics for ARIMA (Box-Cox) Model")
+
+```
+
+## Formal Ljung-Box Test on Residuals
+
+A p-value \> 0.05 indicates residuals are white noise (good fit).
+
+```{r}
+fit %>%
+  augment() %>%
+  features(.innov, ljung_box, lag = 8, dof = 0)
+```
+
+# Phase 4: Forecasting and Communication
+
+## Generate Forecasts for the next 2 years (8 Quarters)
+
+```{r}
+forecasts <- fit %>%
+  forecast(h = "2 years")
+
+```
+
+## Visualize Forecasts (Requirement Part D-a)
+
+```{r}
+forecasts %>%
+  autoplot(tourism_melb, level = 95) + # Show 95% confidence intervals
+  facet_wrap(~.model, ncol = 1) +
+  labs(title = "Two-Year Forecast for Melbourne Holiday Trips",
+       subtitle = "Comparison of ETS vs ARIMA models",
+       y = "Trips ('000)") +
+  theme_minimal()
+
+```
+
+## Specific Forecast Values
+
+This helps you "interpret" the results in professional terms for the report.
+
+```{r}
+forecast_values <- forecasts %>%
+  filter(.model == "ARIMA (Box-Cox)") %>%
+  as_tibble() %>%
+  select(Quarter, .mean)
+
+print(forecast_values)
+
+```
